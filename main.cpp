@@ -1,7 +1,11 @@
 #include <windows.h>
 #include <gdiplus.h>
+#include <shellapi.h>
 #include <vector>
 #include <string>
+#include <fstream>
+#include <sstream>
+#include <map>
 
 // 链接 GDI+ 库
 #pragma comment (lib,"Gdiplus.lib")
@@ -13,6 +17,12 @@ ULONG_PTR gdiplusToken;
 const int WINDOW_WIDTH = 130;  // 宽度微调 (140 -> 130)
 const int WINDOW_HEIGHT = 105; // 高度微调 (115 -> 105)
 
+// 按钮配置结构
+struct ButtonConfig {
+    std::wstring text;
+    std::wstring url;
+};
+
 // 按钮结构体
 struct MyButton {
     Rect rect;
@@ -21,10 +31,12 @@ struct MyButton {
     bool isHovered = false;
     bool isPressed = false;
     Color baseColor;
+    std::wstring url;  // 新增：按钮关联的 URL
 };
 
 std::vector<MyButton> gridButtons;
 MyButton closeButton;
+std::map<int, ButtonConfig> buttonConfigs;  // 存储从配置文件读取的按钮配置
 
 // 辅助函数：绘制圆角矩形
 void DrawRoundRec(Graphics& graphics, Brush& brush, Rect rect, int radius) {
@@ -36,6 +48,53 @@ void DrawRoundRec(Graphics& graphics, Brush& brush, Rect rect, int radius) {
     path.AddArc(rect.X, rect.Y + rect.Height - d, d, d, 90, 90);
     path.CloseFigure();
     graphics.FillPath(&brush, &path);
+}
+
+// 读取配置文件
+void LoadConfig() {
+    std::ifstream file("config.txt");
+    if (!file.is_open()) {
+        // 如果配置文件不存在，使用默认配置
+        return;
+    }
+
+    std::string line;
+    while (std::getline(file, line)) {
+        // 跳过空行和注释行
+        if (line.empty() || line[0] == '#') continue;
+
+        // 解析格式: ID|文字|URL
+        std::stringstream ss(line);
+        std::string idStr, text, url;
+        
+        if (std::getline(ss, idStr, '|') && 
+            std::getline(ss, text, '|') && 
+            std::getline(ss, url)) {
+            
+            int id = std::stoi(idStr);
+            ButtonConfig config;
+            
+            // 将 UTF-8 字符串转换为宽字符
+            int textLen = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, NULL, 0);
+            if (textLen > 0) {
+                wchar_t* wtext = new wchar_t[textLen];
+                MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wtext, textLen);
+                config.text = wtext;
+                delete[] wtext;
+            }
+            
+            int urlLen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, NULL, 0);
+            if (urlLen > 0) {
+                wchar_t* wurl = new wchar_t[urlLen];
+                MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, wurl, urlLen);
+                config.url = wurl;
+                delete[] wurl;
+            }
+            
+            buttonConfigs[id] = config;
+        }
+    }
+    file.close();
 }
 
 // 初始化按钮布局
@@ -73,11 +132,21 @@ void InitButtons() {
                         btnWidth, btnHeight);
         btn.id = i + 1;
         
+        // 根据按钮 ID 设置文字和 URL
         if (i == 8) {
+            // 按钮 9: 设置按钮
             btn.text = L"Set"; 
+            btn.url = L"";
+        } else if (buttonConfigs.find(i + 1) != buttonConfigs.end()) {
+            // 按钮 4-8: 从配置文件读取
+            btn.text = buttonConfigs[i + 1].text;
+            btn.url = buttonConfigs[i + 1].url;
         } else {
+            // 按钮 1-3: 默认显示数字，暂无 URL
             btn.text = std::to_wstring(i + 1);
+            btn.url = L"";
         }
+        
         btn.baseColor = Color(220, colors[i].GetR(), colors[i].GetG(), colors[i].GetB());
 
         gridButtons.push_back(btn);
@@ -206,10 +275,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 InvalidateRect(hWnd, NULL, FALSE);
                 if (btn.rect.Contains(x, y)) {
                     if (btn.id == 9) {
+                        // 设置按钮
                         MessageBoxW(hWnd, L"Settings Clicked!", L"Info", MB_OK);
+                    } else if (!btn.url.empty()) {
+                        // 如果按钮有配置 URL，则打开它
+                        ShellExecuteW(NULL, L"open", btn.url.c_str(), NULL, NULL, SW_SHOWNORMAL);
                     } else {
-                        // 预留功能
-                        std::wstring msg = L"Button " + std::to_wstring(btn.id) + L" Clicked";
+                        // 没有配置 URL 的按钮显示提示
+                        std::wstring msg = L"Button " + std::to_wstring(btn.id) + L" Clicked\n(No URL configured)";
                         MessageBoxW(hWnd, msg.c_str(), L"Info", MB_OK);
                     }
                 }
@@ -235,6 +308,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
     GdiplusStartupInput gdiplusStartupInput;
     GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, NULL);
 
+    LoadConfig();  // 加载配置文件
     InitButtons(); // 初始化按钮数据
 
     WNDCLASSEXW wcex = {0};
